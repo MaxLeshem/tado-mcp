@@ -1,0 +1,23 @@
+{
+  "name": "tado-mcp-cloudflare",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "tado° heating MCP server for Cloudflare Workers (free plan)",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.0",
+    "wrangler": "^4.50.0"
+  }
+}
