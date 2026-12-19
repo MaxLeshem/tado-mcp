@@ -96,3 +96,16 @@ def test_login_then_connect(tmp_path, backend):
     tado2 = connect(token_file, QuotaTracker())
     assert tado2.get_zones()[0]["id"] == 1
     assert json.loads(token_file.read_text())["refresh_token"] == "r2"
+
+
+def test_background_login_for_setup_page(tmp_path, backend):
+    from tado_mcp.auth import BackgroundLogin
+
+    done = []
+    job = BackgroundLogin(tmp_path / "refresh_token.json", QuotaTracker(),
+                          on_done=lambda: done.append(True)).start()
+    job._thread.join(5)
+    assert job.url and "user_code=ABC123" in job.url
+    assert job.state == "done", job.error
+    assert job.zones == ["Living Room"]
+    assert done == [True]

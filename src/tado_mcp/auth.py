@@ -109,3 +109,49 @@ def _finish_login(tado: Tado, token_file: Path, show: Callable[[str], None]) -> 
     ensure_private_file(token_file)
     _check_supported(tado)
     return tado
+
+
+class BackgroundLogin:
+    """Run the device-code login in a thread, for the web setup page on a host.
+
+    States: starting -> waiting (url available) -> done | failed.
+    """
+
+    def __init__(self, token_file: Path, tracker: QuotaTracker,
+                 on_done: Callable[[], None] | None = None) -> None:
+        import threading
+
+        self.token_file = token_file
+        self.tracker = tracker
+        self.on_done = on_done
+        self.state = "starting"
+        self.url: str | None = None
+        self.error: str | None = None
+        self.zones: list[str] = []
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self, wait_for_url: float = 15.0) -> "BackgroundLogin":
+        self._thread.start()
+        self._ready.wait(wait_for_url)
+        return self
+
+    def _show(self, line: str) -> None:
+        line = line.strip()
+        if line.startswith("https://"):
+            self.url = line
+            self.state = "waiting"
+            self._ready.set()
+
+    def _run(self) -> None:
+        try:
+            tado = login(self.token_file, self.tracker, show=self._show)
+            self.zones = [str(z.get("name")) for z in tado.get_zones()]
+            self.state = "done"
+            if self.on_done:
+                self.on_done()
+        except Exception as exc:  # shown on the setup page
+            self.error = str(exc)
+            self.state = "failed"
+        finally:
+            self._ready.set()

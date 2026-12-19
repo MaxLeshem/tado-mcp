@@ -1,4 +1,5 @@
-"""Command line: `tado-mcp` (run the MCP server), `tado-mcp login`, `tado-mcp status`."""
+"""Command line: `tado-mcp` (MCP over stdio), `tado-mcp http` (remote server),
+`tado-mcp login`, `tado-mcp status`."""
 
 from __future__ import annotations
 
@@ -53,8 +54,9 @@ def _cmd_status(settings: Settings) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tado-mcp", description=__doc__)
     parser.add_argument("command", nargs="?", default="serve",
-                        choices=["serve", "login", "status"],
+                        choices=["serve", "http", "login", "status"],
                         help="serve (default): run the MCP server over stdio; "
+                             "http: run it as a remote server for claude.ai and the mobile apps; "
                              "login: sign in to tado once; status: print current zone states")
     args = parser.parse_args(argv)
 
@@ -71,6 +73,16 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_login(settings)
     if args.command == "status":
         return _cmd_status(settings)
+
+    if args.command == "http":
+        from .remote import run_http
+
+        try:
+            run_http(settings)
+        except ValueError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            return 2
+        return 0
 
     from .server import run
 
