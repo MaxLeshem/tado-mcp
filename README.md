@@ -61,7 +61,8 @@ you're signed in to Claude.
 **How it's protected:** Claude connects with OAuth. The first time you connect, a page on
 your server asks for **your server password**; without it nobody gets a token, and every
 request without a valid token is refused. Only Claude's own sign-in addresses can register,
-and wrong passwords are rate-limited. The tado sign-in is stored inside your Worker, never
+and wrong passwords are rate-limited (one address is blocked for 10 minutes after 10 misses,
+and the whole server pauses password checks after 50 misses in an hour). The tado sign-in is stored inside your Worker, never
 in GitHub.
 
 ### 1. Deploy (all in the browser, no Git needed)
@@ -107,7 +108,10 @@ That's it: open Claude on your phone and ask "What's the temperature at home?". 
 Claude plan allows one custom connector.)
 
 To cut off every connected Claude app, use **Disconnect all Claude connections** on the
-`/setup` page, or change the `TADO_MCP_PASSWORD` secret and reconnect.
+`/setup` page, then reconnect from Claude. Changing the `TADO_MCP_PASSWORD` secret alone does
+**not** cut off apps that are already connected: it only changes what new connections need.
+If your password may have leaked, change the secret first, then press Disconnect all with
+the new password, then reconnect Claude.
 
 Temperature limits and the longest timer are set in `cloudflare/wrangler.jsonc` under
 `vars` (`TADO_MIN_TEMP`, `TADO_MAX_TEMP`, `TADO_MAX_DURATION_MINUTES`).

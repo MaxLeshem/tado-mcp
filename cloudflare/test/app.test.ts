@@ -274,6 +274,48 @@ describe("hosted server", () => {
     expect(deny.headers.get("location")).toContain("error=access_denied");
   });
 
+  it("one address can't lock the owner out, but many misses lock everyone", async () => {
+    const reg = await ctx.call("/register", { method: "POST", body: JSON.stringify({ redirect_uris: [CALLBACK], token_endpoint_auth_method: "none" }) });
+    const { client_id } = (await reg.json()) as any;
+    const { challenge } = await pkce();
+    const html = await (await ctx.call(`/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: "S256" })}`)).text();
+    const id = /name="request" value="([^"]+)"/.exec(html)![1];
+    const tryFrom = (ip: string, password: string) =>
+      ctx.call("/setup", { method: "POST", headers: { "CF-Connecting-IP": ip }, body: form({ password, action: "disconnect" }) });
+    for (let i = 0; i < 12; i++) await tryFrom("203.0.113.9", "nope");
+    expect(await (await tryFrom("203.0.113.9", PASSWORD)).text()).toContain("Too many wrong passwords");
+    // The owner, from another address, still gets in.
+    const owner = await ctx.call("/consent", { method: "POST", headers: { "CF-Connecting-IP": "198.51.100.1" }, body: form({ request: id, password: PASSWORD, action: "allow" }) });
+    expect(owner.status).toBe(303);
+    // Spread over many addresses, 50 misses in an hour close the door for everyone.
+    for (let i = 0; i < 50; i++) await tryFrom(`192.0.2.${i}`, "nope");
+    expect(await (await tryFrom("198.51.100.1", PASSWORD)).text()).toContain("Too many wrong passwords");
+    now += 61 * 60 * 1000;
+    expect(await (await tryFrom("198.51.100.1", PASSWORD)).text()).toContain("All Claude connections were removed");
+  });
+
+  it("caps how many apps and sign-in requests strangers can store", async () => {
+    const register = () => ctx.call("/register", { method: "POST", body: JSON.stringify({ redirect_uris: [CALLBACK], token_endpoint_auth_method: "none" }) });
+    for (let i = 0; i < 50; i++) expect((await register()).status).toBe(201);
+    expect((await register()).status).toBe(503);
+    now += 61 * 60 * 1000; // unused apps older than an hour make room
+    const reg = await register();
+    expect(reg.status).toBe(201);
+    expect([...ctx.store.data.keys()].filter((k) => k.startsWith("client:")).length).toBeLessThanOrEqual(50);
+    const { client_id } = (await reg.json()) as any;
+    const { challenge } = await pkce();
+    const authorize = () => ctx.call(`/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: "S256" })}`);
+    for (let i = 0; i < 50; i++) expect((await authorize()).status).toBe(200);
+    expect((await authorize()).status).toBe(503);
+    now += 11 * 60 * 1000;
+    expect((await authorize()).status).toBe(200);
+  });
+
+  it("rejects a malformed Basic header instead of crashing", async () => {
+    const r = await ctx.call("/token", { method: "POST", headers: { Authorization: "Basic %%%not-base64" }, body: form({ grant_type: "refresh_token", refresh_token: "x" }) });
+    expect(r.status).toBe(401);
+  });
+
   it("only lets Claude's redirect addresses register", async () => {
     const evil = await ctx.call("/register", { method: "POST", body: JSON.stringify({ redirect_uris: ["https://evil.example/cb"] }) });
     expect(evil.status).toBe(400);

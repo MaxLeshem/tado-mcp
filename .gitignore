@@ -4,6 +4,9 @@
 tado_token*
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
 
 # Python
 __pycache__/

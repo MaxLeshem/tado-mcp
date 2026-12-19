@@ -11,8 +11,19 @@ export const ACCESS_TTL = 3600;
 export const REFRESH_TTL = 90 * 24 * 3600;
 const CODE_TTL = 300;
 const PENDING_TTL = 600;
-const MAX_FAILURES = 10;
-const FAILURE_WINDOW = 600;
+// Wrong passwords: one address is locked for 10 minutes after 10 misses; the whole
+// server stops accepting passwords for a while after 50 misses in an hour (from any
+// mix of addresses). So a stranger can't lock the owner out from one address, and
+// guessing stays limited to about 1,200 tries a day in total.
+const MAX_FAILURES_PER_IP = 10;
+const IP_WINDOW = 600;
+const MAX_FAILURES_TOTAL = 50;
+const TOTAL_WINDOW = 3600;
+// Anyone can register a client or open /authorize, so cap what they can store.
+const MAX_CLIENTS = 50;
+const MAX_PENDING = 50;
+const MAX_REDIRECTS = 10;
+const UNUSED_CLIENT_GRACE = 3600;
 export const MIN_PASSWORD_LENGTH = 12;
 
 const CLAUDE_CALLBACKS = new Set([
@@ -44,6 +55,13 @@ function redirectMatches(registered: string[], uri: string): boolean {
     return false;
   }
 }
+
+interface Failure {
+  t: number;
+  ip: string;
+}
+
+export const clientIp = (request: Request) => request.headers.get("CF-Connecting-IP") ?? "";
 
 interface Client {
   client_id: string;
@@ -93,20 +111,28 @@ export class OAuthServer {
 
   // ------------------------------------------------------------ password gate
 
-  async locked(): Promise<boolean> {
-    const fails = ((await this.store.get<number[]>("auth:fails")) ?? []).filter((t) => this.now() - t < FAILURE_WINDOW * 1000);
-    return fails.length >= MAX_FAILURES;
+  private async failures(): Promise<Failure[]> {
+    const raw = (await this.store.get<unknown[]>("auth:fails")) ?? [];
+    return raw
+      .map((f) => (typeof f === "number" ? { t: f, ip: "" } : (f as Failure)))
+      .filter((f) => this.now() - f.t < TOTAL_WINDOW * 1000);
   }
 
-  /** Returns "ok", "wrong" or "locked". */
-  async checkPassword(attempt: string): Promise<"ok" | "wrong" | "locked"> {
+  async locked(ip = ""): Promise<boolean> {
+    const fails = await this.failures();
+    if (fails.length >= MAX_FAILURES_TOTAL) return true;
+    return fails.filter((f) => f.ip === ip && this.now() - f.t < IP_WINDOW * 1000).length >= MAX_FAILURES_PER_IP;
+  }
+
+  /** Returns "ok", "wrong" or "locked". `ip` is the caller's address (CF-Connecting-IP). */
+  async checkPassword(attempt: string, ip = ""): Promise<"ok" | "wrong" | "locked"> {
     if (!this.password || this.password.length < MIN_PASSWORD_LENGTH) return "locked";
-    if (await this.locked()) return "locked";
+    if (await this.locked(ip)) return "locked";
     if (safeEqual(attempt, this.password)) return "ok";
-    const fails = ((await this.store.get<number[]>("auth:fails")) ?? []).filter((t) => this.now() - t < FAILURE_WINDOW * 1000);
-    fails.push(this.now());
-    await this.store.put("auth:fails", fails);
-    return (await this.locked()) ? "locked" : "wrong";
+    const fails = await this.failures();
+    fails.push({ t: this.now(), ip });
+    await this.store.put("auth:fails", fails.slice(-MAX_FAILURES_TOTAL));
+    return (await this.locked(ip)) ? "locked" : "wrong";
   }
 
   // ------------------------------------------------------------ discovery
@@ -153,6 +179,7 @@ export class OAuthServer {
     if (!Array.isArray(redirects) || redirects.length === 0 || !redirects.every((r) => typeof r === "string")) {
       return oauthError("invalid_redirect_uri", "redirect_uris is required");
     }
+    if (redirects.length > MAX_REDIRECTS) return oauthError("invalid_redirect_uri", "Too many redirect_uris");
     const bad = (redirects as string[]).find((r) => !redirectAllowed(r));
     if (bad) return oauthError("invalid_redirect_uri", `Redirect URI not allowed for this server: ${bad}`);
     const grantTypes: string[] = meta.grant_types ?? ["authorization_code"];
@@ -160,6 +187,9 @@ export class OAuthServer {
     const method: string = meta.token_endpoint_auth_method ?? "client_secret_post";
     if (!["none", "client_secret_post", "client_secret_basic"].includes(method)) {
       return oauthError("invalid_client_metadata", `token_endpoint_auth_method ${method} is not supported`);
+    }
+    if (!(await this.makeRoomForClient())) {
+      return oauthError("temporarily_unavailable", "Too many registered apps. Use 'Disconnect all' on /setup, then try again.", 503);
     }
     const client: Client = {
       client_id: crypto.randomUUID(),
@@ -185,6 +215,27 @@ export class OAuthServer {
     );
   }
 
+  /** Drop registered apps that never got a token, oldest first, until there's room for one more. */
+  private async makeRoomForClient(): Promise<boolean> {
+    const clients = await this.store.list<Client>({ prefix: "client:" });
+    if (clients.size < MAX_CLIENTS) return true;
+    const inUse = new Set<string>();
+    for (const prefix of ["access:", "refresh:", "code:"]) {
+      for (const g of (await this.store.list<Grant>({ prefix })).values()) if (g.expiresAt > this.now()) inUse.add(g.clientId);
+    }
+    const cutoff = this.now() / 1000 - UNUSED_CLIENT_GRACE;
+    const unused = [...clients.values()]
+      .filter((c) => !inUse.has(c.client_id) && c.created < cutoff)
+      .sort((a, b) => a.created - b.created);
+    let size = clients.size;
+    for (const c of unused) {
+      if (size < MAX_CLIENTS) break;
+      await this.store.delete(`client:${c.client_id}`);
+      size--;
+    }
+    return size < MAX_CLIENTS;
+  }
+
   // ------------------------------------------------------------ authorize + consent
 
   async authorize(request: Request): Promise<Response> {
@@ -207,6 +258,13 @@ export class OAuthServer {
     if (!challenge || (p.get("code_challenge_method") ?? "plain") !== "S256") {
       return back("invalid_request", "PKCE with S256 is required");
     }
+    const pendingNow = await this.store.list<Pending>({ prefix: "pending:" });
+    let live = 0;
+    for (const [key, value] of pendingNow) {
+      if (value.expiresAt < this.now()) await this.store.delete(key);
+      else live++;
+    }
+    if (live >= MAX_PENDING) return errorPage("Busy", "Too many sign-in requests are open. Wait 10 minutes and try again.", 503);
     const id = randomToken(24);
     const pending: Pending = {
       clientId: client.client_id,
@@ -236,10 +294,10 @@ export class OAuthServer {
       redirect.searchParams.set("error", "access_denied");
       return Response.redirect(redirect.toString(), 303);
     }
-    const result = await this.checkPassword(String(form.get("password") ?? ""));
+    const result = await this.checkPassword(String(form.get("password") ?? ""), clientIp(request));
     if (result !== "ok") {
       return consentPage(id, client?.client_name ?? "An app", redirect.hostname,
-        result === "locked" ? "Too many wrong passwords. Try again in 10 minutes." : "Wrong password.");
+        result === "locked" ? "Too many wrong passwords. Try again later." : "Wrong password.");
     }
     await this.store.delete(`pending:${id}`);
     const code = randomToken(32);
@@ -263,9 +321,15 @@ export class OAuthServer {
     let secret = form.get("client_secret") ? String(form.get("client_secret")) : undefined;
     const basic = request.headers.get("Authorization");
     if (basic?.startsWith("Basic ")) {
-      const [u, s] = atob(basic.slice(6)).split(":");
-      id = decodeURIComponent(u ?? "");
-      secret = decodeURIComponent(s ?? "");
+      try {
+        const decoded = atob(basic.slice(6));
+        const colon = decoded.indexOf(":");
+        if (colon < 0) return null;
+        id = decodeURIComponent(decoded.slice(0, colon));
+        secret = decodeURIComponent(decoded.slice(colon + 1));
+      } catch {
+        return null;
+      }
     }
     const client = await this.store.get<Client>(`client:${id}`);
     if (!client) return null;
