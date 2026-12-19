@@ -7,6 +7,8 @@
   "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  // No per-version preview URLs (Cloudflare skips them for Durable Object Workers anyway).
+  "preview_urls": false,
   "durable_objects": {
     "bindings": [{ "name": "HOME", "class_name": "TadoHome" }]
   },

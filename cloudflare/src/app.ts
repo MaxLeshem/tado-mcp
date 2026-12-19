@@ -1,6 +1,6 @@
 /** Request routing. Runs inside the single Durable Object, so all state access is serialized. */
 import { handleMcp } from "./mcp";
-import { OAuthServer, MIN_PASSWORD_LENGTH } from "./oauth";
+import { OAuthServer, MIN_PASSWORD_LENGTH, clientIp } from "./oauth";
 import { errorPage, homePage, setupDone, setupPage, setupWaiting } from "./pages";
 import { DEFAULT_LIMITS, HeatingService, type Limits } from "./service";
 import { randomToken, type Store } from "./store";
@@ -81,11 +81,11 @@ export class App {
 
   private async setup(request: Request, origin: string): Promise<Response> {
     const form = await request.formData();
-    const result = await this.oauth.checkPassword(String(form.get("password") ?? ""));
+    const result = await this.oauth.checkPassword(String(form.get("password") ?? ""), clientIp(request));
     const linked = await this.tado.isLinked();
     if (result !== "ok") {
       return setupPage(linked, result === "locked"
-        ? (this.passwordSet ? "Too many wrong passwords. Try again in 10 minutes." : "Set the TADO_MCP_PASSWORD secret (at least 12 characters) first.")
+        ? (this.passwordSet ? "Too many wrong passwords. Try again later." : "Set the TADO_MCP_PASSWORD secret (at least 12 characters) first.")
         : "Wrong password.");
     }
     if (form.get("action") === "disconnect") {
