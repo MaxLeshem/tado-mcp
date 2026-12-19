@@ -51,8 +51,9 @@ def _friendly(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-def build_server(service: TadoService) -> MCPServer:
-    mcp = MCPServer(name="tado", instructions=INSTRUCTIONS, version="0.1.0")
+def build_server(service: TadoService, **server_kwargs: Any) -> MCPServer:
+    """Register the tools. Extra kwargs (auth settings for remote mode) go to MCPServer."""
+    mcp = MCPServer(name="tado", instructions=INSTRUCTIONS, version="0.2.0", **server_kwargs)
 
     @mcp.tool(annotations=READ)
     @_friendly

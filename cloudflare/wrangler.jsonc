@@ -1,0 +1,20 @@
+{
+  // tado° MCP server on Cloudflare Workers. Everything (OAuth, tado sign-in,
+  // cache) lives in one SQLite-backed Durable Object, which the free plan includes.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tado-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "HOME", "class_name": "TadoHome" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TadoHome"] }],
+  "vars": {
+    "TADO_MIN_TEMP": "5",
+    "TADO_MAX_TEMP": "24",
+    "TADO_MAX_DURATION_MINUTES": "720"
+  }
+  // Secret (set in the dashboard, never here): TADO_MCP_PASSWORD
+}

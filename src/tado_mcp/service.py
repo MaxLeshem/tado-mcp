@@ -75,6 +75,12 @@ class TadoService:
                 self._client = self._client_factory()
             return self._client
 
+    def reset_client(self) -> None:
+        """Drop the tado connection (e.g. after a new sign-in) and cached data."""
+        with self._client_lock:
+            self._client = None
+        self.cache.invalidate("zones", "zone_states", "home_state", "weather")
+
     def _check_quota(self, calls_needed: int = 1, *, is_write: bool = False) -> None:
         snap = self.tracker.snapshot()
         if snap.remaining is None:

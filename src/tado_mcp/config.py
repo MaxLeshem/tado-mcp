@@ -11,9 +11,17 @@ TADO_HEATING_MIN = 5.0
 TADO_HEATING_MAX = 25.0
 
 
-def _default_token_file() -> Path:
+def default_data_dir() -> Path:
+    """Where tokens live. On a host, point TADO_DATA_DIR at a persistent volume."""
+    explicit = os.environ.get("TADO_DATA_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
     base = os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
-    return Path(base) / "tado-mcp" / "refresh_token.json"
+    return Path(base) / "tado-mcp"
+
+
+def _default_token_file() -> Path:
+    return default_data_dir() / "refresh_token.json"
 
 
 def _float_env(name: str, default: float) -> float:
